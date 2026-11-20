@@ -57,6 +57,10 @@ type EngineRun struct {
 	// MaxWait: maior espera aceita quando o servidor manda Retry-After; se ele
 	// pedir mais, o motor para (zero = 2 minutos).
 	MaxWait time.Duration
+	// Breaker: o disjuntor do motor (zero = padrões; Failures negativo desliga).
+	Breaker BreakerConfig
+
+	brk *breaker // preenchido em Execute; compartilhado pelos workers e pelas passagens
 }
 
 type Options struct {
@@ -70,6 +74,8 @@ type Options struct {
 	Backoff  time.Duration
 	Progress func(done, total int)
 	ReqLog   func(ReqRec) // pode ser nil
+	// Notice recebe os avisos do disjuntor (pausa, volta, parada); pode ser nil.
+	Notice func(string)
 
 	cacheFail *int64 // gravações do cache que falharam (preenchido em Execute)
 }
@@ -97,6 +103,14 @@ const (
 func Execute(ctx context.Context, jobs []Job, o Options) (Stats, error) {
 	st := Stats{Stopped: map[string]string{}, Fallback: map[string]int{}}
 	o.cacheFail = new(int64)
+	// um disjuntor por motor, criado aqui para valer em todas as passagens (um
+	// motor parado na primeira não recomeça do zero ao receber o que sobrou)
+	engines := make(map[string]EngineRun, len(o.Engines))
+	for name, er := range o.Engines {
+		er.brk = newBreaker(name, er.Breaker, o.Notice)
+		engines[name] = er
+	}
+	o.Engines = engines
 	var done int64
 	total := len(jobs)
 
@@ -325,6 +339,14 @@ func (o Options) runPending(ctx context.Context, er EngineRun, pending []Item, a
 		maxWait = defaultMaxWait
 	}
 	for attempt := 1; len(pending) > 0 && attempt <= attempts; attempt++ {
+		// antes do limitador: uma vaga do limite diário não pode ser gasta num
+		// pedido que ficou esperando a pausa
+		if why := er.brk.wait(ctx); why != "" {
+			return translated, append(failed, pending...), why
+		}
+		if ctx.Err() != nil { // cancelado durante a pausa: nem pede
+			return translated, append(failed, pending...), ""
+		}
 		if er.Limiter != nil {
 			if err := er.Limiter.Wait(ctx); err != nil {
 				if errors.Is(err, ErrDailyLimit) {
@@ -336,8 +358,11 @@ func (o Options) runPending(ctx context.Context, er EngineRun, pending []Item, a
 		start := time.Now()
 		res, err := eng.Translate(ctx, pending)
 		ms := time.Since(start).Milliseconds() / int64(len(pending))
-		if err == nil && len(res) != len(pending) {
-			err = errCount
+		if err == nil {
+			er.brk.ok() // o servidor respondeu, mesmo que com erro de texto
+			if len(res) != len(pending) {
+				err = errCount
+			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -345,6 +370,17 @@ func (o Options) runPending(ctx context.Context, er EngineRun, pending []Item, a
 			}
 			for _, it := range pending {
 				o.logReq(ReqRec{ID: it.ID, Engine: eng.Name(), Model: eng.Model(), Attempt: attempt, Ms: ms, Retry: it.Retry, Err: err.Error()})
+			}
+			// só falha do pedido conta para o disjuntor; o servidor que mandou
+			// Retry-After disse quando voltar (tratado logo abaixo), e a conta
+			// errada de resultados (errCount) veio de um servidor que respondeu
+			if !errors.Is(err, errCount) && retryAfterOf(err) == 0 {
+				if why := er.brk.fail(err); why != "" {
+					for _, it := range pending {
+						o.Errs.Add("translate", it.ID, eng.Name()+": "+err.Error())
+					}
+					return translated, append(failed, pending...), why
+				}
 			}
 			wait := o.Backoff << (attempt - 1)
 			if ra := retryAfterOf(err); ra > 0 {

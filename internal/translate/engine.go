@@ -61,12 +61,29 @@ type EngineConfig struct {
 	Fallback string `json:"fallback,omitempty"`
 	// MaxWaitSec: maior espera aceita quando o servidor manda Retry-After
 	// (padrão 120); se ele pedir mais, o motor para.
-	MaxWaitSec int      `json:"max_wait_sec,omitempty"`
-	RPM        int      `json:"rpm,omitempty"`
-	RPD        int      `json:"rpd,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	Target     string   `json:"target,omitempty"`
-	Command    []string `json:"command,omitempty"` // type=worker
+	MaxWaitSec int `json:"max_wait_sec,omitempty"`
+	// Disjuntor (veja BreakerConfig): depois de BreakerFailures pedidos seguidos
+	// com falha (padrão 10; -1 desliga) o motor pausa por BreakerPauseSec
+	// (padrão 30 s), dobrando a pausa a cada vez que o servidor não volta (teto de
+	// 10 min), e para depois de BreakerMaxPauses pausas seguidas (padrão 8).
+	BreakerFailures  int      `json:"breaker_failures,omitempty"`
+	BreakerPauseSec  int      `json:"breaker_pause_sec,omitempty"`
+	BreakerMaxPauses int      `json:"breaker_max_pauses,omitempty"`
+	RPM              int      `json:"rpm,omitempty"`
+	RPD              int      `json:"rpd,omitempty"`
+	Source           string   `json:"source,omitempty"`
+	Target           string   `json:"target,omitempty"`
+	Command          []string `json:"command,omitempty"` // type=worker
+}
+
+// breaker traduz os campos breaker_* (em segundos) para a configuração do
+// disjuntor; os zeros viram os padrões.
+func (c EngineConfig) breaker() BreakerConfig {
+	return BreakerConfig{
+		Failures:  c.BreakerFailures,
+		Pause:     time.Duration(c.BreakerPauseSec) * time.Second,
+		MaxPauses: c.BreakerMaxPauses,
+	}
 }
 
 func (c EngineConfig) timeout() time.Duration {

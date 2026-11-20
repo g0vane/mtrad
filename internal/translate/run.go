@@ -26,7 +26,10 @@ type Config struct {
 	RetryStyle string `json:"retry_style,omitempty"`
 	// Notice recebe os avisos e o resumo do que será feito (vazio = ignora).
 	Notice func(string) `json:"-"`
-	Limit  int          `json:"-"` // só traduz os N primeiros (teste)
+	// Alert recebe os avisos do disjuntor (pausa, volta, parada), que podem
+	// chegar no meio da linha de progresso (vazio = usa Notice).
+	Alert func(string) `json:"-"`
+	Limit int          `json:"-"` // só traduz os N primeiros (teste)
 	// RequestLog: arquivo onde cada pedido ao motor vira uma linha (vazio = não registra)
 	RequestLog string `json:"-"`
 }
@@ -35,6 +38,9 @@ type Config struct {
 // tentativa precisam existir, e as reservas não podem formar um ciclo.
 func (c Config) Validate() error {
 	for name, ec := range c.Engines {
+		if ec.BreakerPauseSec < 0 || ec.BreakerMaxPauses < 0 {
+			return fmt.Errorf("motor %q: breaker_pause_sec e breaker_max_pauses não podem ser negativos (para desligar o disjuntor use breaker_failures: -1)", name)
+		}
 		if ec.Fallback == "" {
 			continue
 		}
@@ -193,7 +199,7 @@ func Run(ctx context.Context, workDir string, cfg Config, errs Sink, progress fu
 			lim = NewLimiter(ec.RPM, ec.RPD, filepath.Join(workDir, "ratelimit-"+name+".json"))
 		}
 		engines[name] = EngineRun{Engine: e, Limiter: lim, Workers: ec.Workers, BatchChars: ec.BatchChars,
-			Fallback: ec.Fallback, MaxWait: time.Duration(ec.MaxWaitSec) * time.Second}
+			Fallback: ec.Fallback, MaxWait: time.Duration(ec.MaxWaitSec) * time.Second, Breaker: ec.breaker()}
 		if ec.Fallback != "" {
 			return addEngine(ec.Fallback)
 		}
@@ -221,6 +227,10 @@ func Run(ctx context.Context, workDir string, cfg Config, errs Sink, progress fu
 		return st, err
 	}
 	defer out.Close()
+	alert := cfg.Alert
+	if alert == nil {
+		alert = cfg.Notice
+	}
 	var reqLog func(ReqRec)
 	if cfg.RequestLog != "" {
 		if rl, err := schema.OpenAppend(cfg.RequestLog, VRequests); err != nil {
@@ -237,6 +247,7 @@ func Run(ctx context.Context, workDir string, cfg Config, errs Sink, progress fu
 	st, err = Execute(ctx, jobs, Options{
 		Engines: engines, Cache: cache, Gloss: gl, Style: style, Out: out, Errs: errs,
 		Retries: cfg.Retries, Backoff: backoffOf(cfg), Progress: progress, ReqLog: reqLog,
+		Notice: alert,
 	})
 	st.Skipped, st.Stale, st.Retried = skipped, stale, retried
 	for _, er := range engines {

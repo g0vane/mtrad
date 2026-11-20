@@ -105,7 +105,10 @@ func (l *Log) copy(r *os.File, orig *os.File) {
 	var line []byte
 	flush := func() {
 		if len(line) > 0 {
-			l.write(string(line))
+			// quem reescreve a linha (progresso, avisos) começa com \r\x1b[K; no
+			// arquivo o \x1b[K sobraria no começo e esconderia a linha de quem a
+			// procura por prefixo (mtrad logs)
+			l.write(strings.TrimPrefix(string(line), "\x1b[K"))
 			line = line[:0]
 		}
 	}

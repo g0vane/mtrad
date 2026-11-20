@@ -190,3 +190,32 @@ func TestClosePartialIsNotCalledError(t *testing.T) {
 		t.Fatalf("registro:\n%s", got)
 	}
 }
+
+func TestAvisoQueLimpaALinhaNaoDeixaEscapeNoRegistro(t *testing.T) {
+	work := t.TempDir()
+	l, err := Start(work, []string{"mtrad", "run"}, "teste")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// o progresso e os avisos do disjuntor começam com \r\x1b[K (limpa a linha)
+	fmt.Fprint(os.Stderr, "\r\x1b[K  traduzidos 1 de 3")
+	fmt.Fprint(os.Stderr, "\r\x1b[Ktranslate: motor llm: 3 pedidos seguidos falharam; pausado por 1s\n")
+	fmt.Fprint(os.Stderr, "\r\x1b[K  traduzidos 3 de 3")
+	fmt.Fprintln(os.Stderr)
+	l.Close(nil)
+	b, err := os.ReadFile(l.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if strings.Contains(s, "\x1b") {
+		t.Errorf("sobrou o código de controle no registro:\n%q", s)
+	}
+	// a linha do aviso precisa começar por "translate:" (o mtrad logs procura por prefixo)
+	if !strings.Contains(s, "\ntranslate: motor llm: 3 pedidos seguidos falharam; pausado por 1s\n") {
+		t.Errorf("o aviso devia estar numa linha própria, sem lixo na frente:\n%q", s)
+	}
+	if !strings.Contains(s, "traduzidos 3 de 3") || strings.Contains(s, "traduzidos 1 de 3") {
+		t.Errorf("só o último progresso deveria ficar:\n%q", s)
+	}
+}

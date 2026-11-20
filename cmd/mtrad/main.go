@@ -794,6 +794,18 @@ func runStageCtx(ctx context.Context, name, work string, cfg Config) error {
 		last := 0
 		cfg.Translate.RequestLog = runlog.RequestsPath()
 		cfg.Translate.Notice = func(m string) { fmt.Println(m) }
+		// Os avisos do disjuntor (pausa, volta, parada) podem chegar com a linha de
+		// progresso na tela. Vão por stderr, o fluxo do progresso, e num único
+		// Write: o registro da execução (runlog) separa stdout e stderr em dois
+		// pipes, e dois Write seguidos (limpar a linha e escrever) chegariam ao
+		// terminal fora de ordem.
+		cfg.Translate.Alert = func(m string) {
+			if cfg.progress == nil {
+				fmt.Fprint(os.Stderr, "\r\x1b[K"+m+"\n")
+				return
+			}
+			fmt.Println(m)
+		}
 		report := cfg.progress
 		if report == nil {
 			report = func(done, total int) {

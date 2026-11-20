@@ -23,7 +23,10 @@
         "temperature": 0,
         "max_tokens": 512,
         "workers": 2,
-        "timeout_sec": 120
+        "timeout_sec": 120,
+        "breaker_failures": 10,
+        "breaker_pause_sec": 30,
+        "breaker_max_pauses": 8
       },
       "ct2": {
         "type": "worker",
